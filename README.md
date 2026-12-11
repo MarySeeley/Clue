@@ -14,7 +14,7 @@ Clued In is an offline Android companion for the board game *Clue*. It records p
 
 ## Demo video or GIF
 
-A demo video or GIF has not been recorded yet. A useful demo would show game setup, entering a starting hand, logging a turn, and the board updating its deductions.
+[Watch the Clued In demo](CluedInDemo.mp4) (`CluedInDemo.mp4`). The demo shows the app's gameplay flow and interface.
 
 ## What I learned
 
