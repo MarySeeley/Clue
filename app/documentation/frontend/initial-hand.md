@@ -2,179 +2,98 @@
 
 ## Overview
 
-After a game is started, the local player enters the cards they were dealt. This is the first data-entry step before any turns can be logged — the inference engine uses these cards immediately to mark all other players as `EXCLUDED` for each card in the local player's hand.
+After the player starts a game and selects its variation, they record the cards dealt to them. The screen shows every card in the selected variation as a checkbox, grouped under Suspect, Weapon, and Location. Saving the selection records the local player's starting hand and makes it available to the inference model.
 
-The screen appears automatically after the "Start Game" action in the setup flow. It can also be reopened from the game board overflow menu in case the player made a mistake.
-
----
+The selected variation can define its own card identities and counts, including themed variations such as Harry Potter or Disney. The screen loads the selected game's copied card roster and groups every card under Suspect, Weapon, and Location.
 
 ## Screen Flow
 
 ```mermaid
 flowchart TD
-    A([Start Game button tapped]) --> B[InitialHandScreen]
-    B --> C{Add a card}
-    C --> D[Select card type\nSuspect / Weapon / Room]
-    D --> E[Select specific card\nfiltered by type]
-    E --> F[Tap Add]
-    F --> G{More cards\nto add?}
-    G -- Yes --> C
-    G -- No --> H[Tap Done]
-    H --> I([Game Board Screen])
-    B -- Skip for now --> I
+    A([Start Game]) --> B[Select game variation]
+    B --> C[InitialHandScreen]
+    C --> D{Check cards in hand}
+    D --> E[Toggle card checkboxes in Suspect, Weapon, and Location groups]
+    E --> D
+    D --> F[Tap Save Hand]
+    F --> G[Persist local player's cards]
+    G --> H[Game Board]
+    C -- Skip for now --> H
 ```
 
----
+The hand screen can also be reopened from the game board to correct the local player's starting cards. On re-entry, previously saved cards are checked.
 
 ## Screen Layout
 
-```
+```text
 ┌──────────────────────────────────────────┐
-│  Your Starting Cards          [Skip →]   │  ← TopAppBar
+│  Your Starting Hand                      │
 ├──────────────────────────────────────────┤
-│  You should have ~5 cards.               │  ← hint based on player count
+│  Variation: Harry Potter                 │
+│  Select the cards you were dealt.        │
 │                                          │
-│  Your cards:                             │
-│  ✓ Scarlett          [Suspect]    [✕]   │
-│  ✓ Kitchen           [Room]       [✕]   │
-│  ✓ Candlestick       [Weapon]     [✕]   │
+│  SUSPECT                                 │
+│  [ ] Harry Potter                        │
+│  [x] Hermione Granger                    │
+│  [ ] Ron Weasley                         │
 │                                          │
-│  ─── Add a card ───                      │
-│  Type:  [ Suspect         ▾ ]            │
-│  Card:  [ Miss Scarlett   ▾ ]            │
-│                          [+ Add Card]    │
+│  WEAPON                                  │
+│  [x] Wand                                │
+│  [ ] Potion                              │
 │                                          │
-│                    [Done — Save Cards]   │
+│  LOCATION                                │
+│  [ ] Great Hall                          │
+│  [x] Library                             │
+│                                          │
+│                    [Save Hand]           │
 └──────────────────────────────────────────┘
 ```
 
----
+The example names are illustrative. Each checkbox displays the card name stored in the selected game's roster snapshot.
 
-## State Model
+## State and Behavior
 
-```kotlin
-data class InitialHandUiState(
-    val selectedCards: List<CardSummary>,
-    val expectedCardCount: Int,               // hint value; (21 - 3) / playerCount, rounded
-    val selectedType: CardType?,              // currently chosen type in the Add section
-    val availableCards: List<CardSummary>,    // cards of selectedType not already in selectedCards
-    val selectedCard: CardSummary?,           // currently chosen card in the Add section
-    val canAdd: Boolean,                      // true when both type and card are selected
-    val validationError: String? = null
-)
-```
+The screen loads the selected game's `game_cards` snapshot and the local player's saved hand (if any). Checking or unchecking a box updates the draft selection. A card can appear at most once because each checkbox is tied to one card identity. The selected roster may contain different card counts than the Default variation.
 
-`availableCards` is derived: all cards of `selectedType` minus any already in `selectedCards`. This prevents the same card being added twice.
+The UI labels map to the existing card types as follows:
 
----
-
-## ViewModel
-
-```kotlin
-class InitialHandViewModel(
-    private val gameId: String,
-    private val gameRepository: GameRepository,
-    private val inferenceEngine: InferenceEngine
-) : ViewModel() {
-
-    val uiState: StateFlow<InitialHandUiState>
-
-    fun onTypeSelected(type: CardType) { ... }
-    fun onCardSelected(card: CardSummary) { ... }
-    fun onAddCard() { ... }
-    fun onRemoveCard(card: CardSummary) { ... }
-
-    // Writes player_hands rows to Room; triggers inference rebuild; navigates to game board
-    fun onDone(onSuccess: () -> Unit) { ... }
-}
-```
-
-`onTypeSelected` resets `selectedCard` to null and recomputes `availableCards` for the new type.
-
----
-
-## Compose Components
-
-### `InitialHandScreen`
-
-A `Scaffold` with a `TopAppBar` ("Your Starting Cards") containing a **Skip →** text button for players who want to enter cards later. Body is a single scrollable `Column`.
-
-### `CardHintBanner`
-
-A subtle info banner below the app bar:
-```
-"You should have ~5 cards based on the number of players."
-```
-Computed as `floor((21 - 3) / playerCount)`. Shown as an approximation since card counts can be uneven.
-
-### `SelectedCardsList`
-
-A `Column` of `SelectedCardRow` items. Each row shows:
-- A check icon
-- The card's `displayName`
-- A small chip showing the card type (`Suspect` / `Weapon` / `Room`)
-- A remove button (`✕`) that calls `onRemoveCard`
-
-### `AddCardSection`
-
-Two `ExposedDropdownMenuBox` components followed by an "Add Card" button:
-
-```
-Type:  [ Suspect  ▾ ]      ← CardType enum: SUSPECT | WEAPON | ROOM
-Card:  [ Scarlett ▾ ]      ← cards of the selected type, excluding already-selected ones
-                [+ Add Card]
-```
-
-The **+ Add Card** button is disabled (`canAdd = false`) until both dropdowns have a selection. Tapping it calls `onAddCard()`, which appends the card to `selectedCards` and resets both dropdowns.
-
-### `DoneButton`
-
-A full-width primary `Button` at the bottom: **"Done — Save Cards"**.
-
-Disabled if `selectedCards` is empty. Does not block submission if the count differs from `expectedCardCount` — the player may know their exact count differs (uneven deal) — but shows a warning:
-
-```
-"You've added N cards. Expected ~M. Tap Done again to confirm."
-```
-
-On first tap when count mismatches, shows the warning. On second tap, proceeds.
-
----
-
-## Validation Rules
-
-| Rule | Behaviour |
+| Screen group | Stored card type |
 |---|---|
-| Same card added twice | Prevented — already-selected cards are excluded from the dropdown |
-| Zero cards and Done tapped | Shows error: "Add at least one card before saving." |
-| Card count differs from expected | Shows warning banner; requires a second Done tap to confirm |
-| Skip tapped | Navigates to game board immediately; hand can be filled in later from the overflow menu |
+| Suspect | `SUSPECT` |
+| Weapon | `WEAPON` |
+| Location | `ROOM` |
 
----
+Each selected game's card roster supplies both the card identities and display names used for persistence and inference. Saved variation cards are copied into the game when selected, so later variation edits do not change the hand screen for an existing game.
 
-## Persistence on Done
+## Save and Validation
 
-`onDone` runs a single Room transaction:
+`Save Hand` is enabled when at least one card is checked. If the selected count differs from the expected dealt-card count, show the expected count as a warning and ask the player to confirm before saving; do not silently add or remove cards because deals can be uneven.
 
-1. Delete any existing `player_hands` rows for `(gameId, localPlayerId)` — handles the re-entry case.
-2. Insert one `player_hands` row per card in `selectedCards`.
-3. Run `InferenceEngine.applyInitialHand()` — marks each card `KNOWN` for the local player and `EXCLUDED` for all other players via the uniqueness propagation rule.
-4. Navigate to `GameBoardScreen`.
+On save, perform a Room transaction:
 
----
+1. Replace the existing `player_hands` rows for the current game and local player with one row for each checked card.
+2. Rebuild inference from the saved hand and game history. Each selected card is known to be held by the local player and excluded from every other player's hand. Because a saved hand contains at least one card and represents the complete hand, every unselected card is excluded from the local player's hand as well. The local player's row therefore shows a check for each selected card and an X for each unselected card.
+3. Navigate to the game board after the write succeeds.
+
+When the player skips, navigate to the game board without writing an incomplete hand. With no saved cards, inference does not assume the local hand is complete and leaves unselected cards possible. They can enter or correct it later from the board. On re-entry, show the saved hand as the initial checkbox state; saving replaces the previous selection and rebuilds inference.
+
+## ViewModel Responsibilities
+
+The screen state should provide the selected variation name, grouped card rows with display names and checked state, expected hand size, and any validation or save error. The ViewModel loads the game's card roster snapshot and the local player's saved hand through the repository. It handles checkbox changes, confirmation of a count mismatch, transactional save, and successful navigation.
 
 ## Navigation
 
+```text
+NewGameScreen --[Start Game]--> VariationSelectionScreen
+VariationSelectionScreen --[select/save variation]--> InitialHandScreen
+InitialHandScreen --[Save Hand / Skip]--> GameBoardScreen
+GameBoardScreen --[Edit Starting Hand]--> InitialHandScreen (pre-checked)
 ```
-StartGameScreen --[Start Game]---------> InitialHandScreen
-InitialHandScreen --[Done / Skip]------> GameBoardScreen
-GameBoardScreen --[⋮ Edit my cards]---> InitialHandScreen (re-entry; pre-fills selectedCards)
-```
-
-When re-entering from the game board, `selectedCards` is pre-filled from the existing `player_hands` rows. Saving replaces them and triggers a full inference rebuild.
-
----
 
 ## Edit History
 
 - 2026-09-30 1:47 PM — Initial draft created.
+- 2026-12-02 2:33 PM — Reworked initial-hand entry around variation selection and grouped card checkboxes; documented persistence and inference effects.
+- 2026-12-02 2:44 PM — Renamed the character card group to Suspects.
+- 2026-12-06 5:32 PM — Aligned the board menu action label with Edit Starting Hand.
+- 2026-12-02 4:15 PM — Updated hand entry to use each game's copied roster, including custom card identities and counts.

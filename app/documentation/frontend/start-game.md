@@ -1,254 +1,105 @@
-# Frontend: Start a Game
+# Frontend: Start a Game and Select a Variation
 
 ## Overview
 
-This document covers the UI, state model, and Compose component design for the "Start a Game" setup flow. This is the first screen a user interacts with before any guesses are logged. It collects player names, optional character assignments, seating order (via drag-to-reorder), and optional card name customizations for themed editions.
+The home screen leads into a new game setup. After player setup, the user chooses the card roster: the preloaded Default variation, a saved variation, or a blank game-only roster. They can also create and save named variations for future games. The selected roster is copied into the game before the user records their starting hand.
 
----
+The app stores at most one current game. See [Home Screen and Saved Game](home-screen.md) for resume, replacement, and deletion behavior.
+
+Saved game versions can be managed from **Manage Versions** in the Home or in-game side menu when a game is saved. When no game is saved, **Add Version** in the Home side menu opens the version editor directly. These actions change reusable card variations; a started game's copied card roster remains unchanged.
 
 ## Screen Flow
 
-```
-App Launch
-    └── Game List Screen
-            └── [+ New Game] button
-                    └── New Game Setup Screen  ← this doc
-                            └── [Start Game] button
-                                    └── Game Board / Guess Log Screen
-```
-
----
-
-## New Game Setup Screen
-
-### Sections (top to bottom)
-
-1. **Game name** — text field, defaults to "My Clue Game".
-2. **Edition picker** — optional. A dropdown lets the user pick a previously saved edition or choose "New custom edition". Selecting a saved edition pre-fills all card custom names. Choosing "New custom edition" shows a name field and the full card customization section with an option to save it for future games.
-3. **Player list** — each row has a name field, optional character field, and a drag handle. "You" (local player) is always the first row and cannot be removed.
-4. **Add Player button** — appends a new blank player row (max 6 players total).
-5. **Card customization section** — shown only when edition toggle is on. Lists all 21 cards grouped by type (Suspect, Weapon, Room) with an optional custom name field next to each default name.
-6. **Start Game button** — validates and saves the game, then navigates to the Guess Log screen.
-
----
-
-## State Model
-
-```kotlin
-data class PlayerDraft(
-    val id: String = UUID.randomUUID().toString(),
-    val name: String = "",
-    val characterName: String = "",   // empty string = not set
-    val isLocalPlayer: Boolean = false
-)
-
-data class CardOverrideDraft(
-    val cardId: String,
-    val type: CardType,               // SUSPECT | WEAPON | ROOM
-    val defaultName: String,
-    val customName: String = ""       // empty string = use default
-)
-
-data class SavedEditionSummary(
-    val id: String,
-    val name: String
-)
-
-data class NewGameUiState(
-    val gameName: String = "My Clue Game",
-    val savedEditions: List<SavedEditionSummary> = emptyList(), // loaded from DB on screen open
-    val selectedEditionId: String? = null,    // null = standard, "new" = creating new
-    val newEditionName: String = "",
-    val saveNewEdition: Boolean = false,       // whether to persist the new edition for reuse
-    val players: List<PlayerDraft> = listOf(PlayerDraft(isLocalPlayer = true)),
-    val cardOverrides: List<CardOverrideDraft> = emptyList(),
-    val isCustomEdition: Boolean = false,
-    val validationError: String? = null
-)
+```text
+Home
+  ├─ no game: [Start Game] ─────────────┐
+  └─ saved game: [Create New Game] ─────┤
+       └─ confirm deleting saved game ──┘
+                         ↓
+                  New Game Setup
+                         ↓
+                    [Start Game]
+                         ↓
+                  Variation Selection
+                    ├─ Default
+                    ├─ Saved variation
+                    ├─ Blank roster
+                    └─ [+ Add Clue Variation]
+                              ↓
+                       Initial Hand
+                              ↓
+                        Game Board
 ```
 
----
+## New Game Setup
 
-## ViewModel
+Collect the game name and player list. The local player is first and cannot be removed; other players have names, optional character-token assignments, and a seating order. The user can add up to six players total and reorder the other seats.
 
-```kotlin
-class NewGameViewModel(
-    private val gameRepository: GameRepository
-) : ViewModel() {
+When New Game Setup opens, create or load its pending game draft. Persist the game name and player list as the user edits them. The **Start Game** button validates the game name, player count, and player names. On success, save the players to the pending game and navigate to variation selection. A game is not ready for hand entry until a card roster has been selected and copied into it. Closing the app at any setup step resumes that step with its saved inputs.
 
-    private val _uiState = MutableStateFlow(NewGameUiState())
-    val uiState: StateFlow<NewGameUiState> = _uiState.asStateFlow()
+## Variation Selection
 
-    fun onGameNameChange(name: String) { ... }
-    fun onEditionSelected(editionId: String?) { ... }   // null = standard, "new" = new custom
-    fun onNewEditionNameChange(name: String) { ... }
-    fun onSaveNewEditionToggle(save: Boolean) { ... }
-    fun onPlayerNameChange(index: Int, name: String) { ... }
-    fun onPlayerCharacterChange(index: Int, character: String) { ... }
-    fun onPlayerReorder(from: Int, to: Int) { ... }   // called by drag-to-reorder
-    fun onAddPlayer() { ... }
-    fun onRemovePlayer(index: Int) { ... }            // not allowed for index 0 (local player)
-    fun onCardCustomNameChange(cardId: String, customName: String) { ... }
-    fun onStartGame(onSuccess: (gameId: String) -> Unit) { ... }
-}
-```
+Show a selectable list with **Default** first, followed by saved variations. Include **Blank** for a game-only roster that starts with no cards, and a bottom action labeled **+ Add Clue Variation**.
 
-`onStartGame` validates inputs, writes to Room via `GameRepository`, then calls `onSuccess` with the new game ID to trigger navigation.
+- **Default** uses the preloaded standard Suspect, Weapon, and Location cards.
+- **Saved variation** uses the saved card names and roster. Starting a game copies the roster into the game so later edits or deletion of the saved variation do not affect the game.
+- **Blank** opens an empty, game-only roster editor with the same Suspect, Weapon, and Location groups and plus buttons, but no variation-name field. The user adds at least one card in each category and taps **Continue**; those cards are saved only to this game. To make a reusable named variation, use **+ Add Clue Variation** instead.
+- **+ Add Clue Variation** opens the variation editor described below.
 
----
+Selecting Default or a saved variation applies it to the pending game. The picker must not silently change the roster of an already-started game.
 
-## Compose Components
+## Add Clue Variation
 
-### `NewGameScreen`
+The editor has three sections headed **Suspect**, **Weapon**, and **Location**. Each section has a plus button. Tapping it adds a text-entry row for a card in that category. The user can add multiple cards to each group and edit or remove draft rows before saving.
 
-Root screen composable. Hosts a `Scaffold` with a top app bar ("New Game") and a scrollable `Column` containing all sections. Collects `uiState` from the ViewModel via `collectAsStateWithLifecycle()`.
+Ask for a variation name and provide **Save Variation** at the bottom. Enable saving only when the name is nonblank and there is at least one card in each category. Save the variation and its card roster as reusable data, then return to the variation picker with the new variation available for selection. Creating a variation does not replace the current game's roster until the user selects it.
 
-### `GameNameField`
+The same editor supports editing an existing saved edition: prefill its name and card rows, then save the changes to that edition. The edition manager also provides a delete action with confirmation. The **Default** roster is fixed and has no edit or delete action. Changes to saved editions apply to future game selections; never replace a current game's `game_cards` snapshot as a side effect of editing or deleting an edition.
 
-A single `OutlinedTextField` for the game name. Shows an error label if blank on submit.
+## State and Validation
 
-### `EditionSection`
-
-```
-Edition:  [ Standard (none) ▾ ]        ← DropdownMenu
-```
-
-Dropdown options:
-- **Standard (none)** — no customization, card overrides section hidden.
-- **[Saved edition name]** — one entry per saved edition; selecting one pre-fills `cardOverrides` from that edition's stored overrides.
-- **New custom edition…** — reveals `NewEditionForm`.
-
-### `NewEditionForm`
-
-Shown below the dropdown when "New custom edition…" is selected:
-
-```
-Edition name:  [________________________]
-[ ] Save this edition for future games
-```
-
-- `OutlinedTextField` for the edition name (required if saving).
-- `Checkbox` + label for save-for-later. When unchecked the overrides apply to this game only and are not persisted to `saved_editions`.
-- `CardCustomizationSection` is always shown beneath this form when a custom edition is active.
-
-### `PlayerListSection`
-
-A `Column` containing a `ReorderableLazyColumn` (see Drag-to-Reorder below) of `PlayerRow` items plus an "Add Player" `TextButton` at the bottom.
-
-### `PlayerRow`
-
-```
-[≡]  Name: [___________]   Character: [___________]  [✕]
-```
-
-- Drag handle icon on the left (`≡`) — triggers drag reorder.
-- `OutlinedTextField` for name (required).
-- `OutlinedTextField` for character (optional, placeholder "Optional").
-- Remove button (`✕`) hidden for the local player row (index 0).
-
-### `CardCustomizationSection`
-
-Shown only when `isCustomEdition = true`. Displays three sub-sections (Suspects, Weapons, Rooms), each with a header and a list of `CardOverrideRow` items.
-
-### `CardOverrideRow`
-
-```
-Knife  →  [________________]  (placeholder: "Custom name")
-```
-
-- Default card name on the left (read-only).
-- `OutlinedTextField` on the right for the custom name. Empty = keep default.
-
-### `StartGameButton`
-
-A full-width `Button` at the bottom. Disabled if fewer than 2 players or if any player name is blank.
-
----
-
-## Drag-to-Reorder
-
-Use the [`sh.calvin.reorderable`](https://github.com/Calvin-LL/Reorderable) library for Jetpack Compose `LazyColumn` drag-to-reorder support.
-
-```kotlin
-// build.gradle.kts
-implementation("sh.calvin.reorderable:reorderable:<latest>")
-```
-
-```kotlin
-@Composable
-fun PlayerListSection(
-    players: List<PlayerDraft>,
-    onReorder: (from: Int, to: Int) -> Unit,
-    ...
-) {
-    val lazyListState = rememberLazyListState()
-    val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        // index 0 (local player) must stay fixed — guard in ViewModel
-        onReorder(from.index, to.index)
-    }
-
-    LazyColumn(state = lazyListState) {
-        itemsIndexed(players, key = { _, p -> p.id }) { index, player ->
-            ReorderableItem(reorderState, key = player.id) { isDragging ->
-                PlayerRow(
-                    player = player,
-                    dragHandle = { ReorderableItemScope.DragHandle() },
-                    isDragging = isDragging,
-                    ...
-                )
-            }
-        }
-    }
-}
-```
-
-The local player row (index 0) should visually suppress the drag handle and the ViewModel should reject any reorder that moves index 0.
-
----
-
-## Validation Rules
-
-| Rule | Error message |
+| Rule | Behavior |
 |---|---|
-| Game name is blank | "Please enter a game name." |
-| Fewer than 2 players | "Add at least one other player." |
-| Any player name is blank | "All players must have a name." |
-| Duplicate player names | "Player names must be unique." |
-| "New custom edition" selected but name blank and save checked | "Enter a name to save this edition." |
+| Blank game name | Ask for a game name. |
+| Fewer than two players | Ask the user to add another player. |
+| Blank or duplicate player name | Show an inline validation message. |
+| More than six players | Disable or hide Add Player. |
+| Blank variation name | Keep Save Variation disabled and show a name prompt. |
+| Missing a card category in a new variation | Keep Save Variation disabled until there is at least one Suspect, Weapon, and Location. |
+| Blank game-only roster missing a category | Keep Continue disabled until the roster contains at least one card in each category. |
+| Deleting a saved edition | Ask for confirmation before deleting. Keep any current game's copied roster intact. |
 
-Validation runs on "Start Game" tap. Errors appear inline below the relevant field or as a `Snackbar` for game-level errors.
+Card names must be nonblank and unique within their category in each version or game-only roster. Compare names after trimming surrounding whitespace and without regard to letter case, so `Rope` and ` rope ` count as duplicates. Show an inline validation message and prevent saving or continuing until the duplicate is corrected. The same name may appear in different categories because those are distinct cards.
 
----
+## Persistence and Navigation
 
-## Persistence on Start
+Create the pending game and save its players in Room transactions. Keep the pending game ID while the user chooses a roster. When they select Default, a saved variation, or finish a blank game-only roster, copy the selected card identities, category, display names, and order into that game's `game_cards` snapshot. Record the selected saved variation ID when applicable; use null for Default and Blank. Then navigate to Initial Hand Entry. Persist roster-editor drafts and initial-hand selections so app relaunch resumes the last incomplete step.
 
-When the user taps "Start Game", `NewGameViewModel.onStartGame()` performs these writes inside a single Room transaction:
+Saved variations remain available when a game is replaced. Their cards are separate from a game's copied roster. A game-only Blank roster belongs only to that game.
 
-1. If `saveNewEdition = true` and `selectedEditionId == "new"`: insert a `saved_editions` row and its `edition_card_overrides` rows first; capture the new edition ID.
-2. Insert `games` row — set `edition_name` to the edition name and `saved_edition_id` to the saved edition’s ID (or null for standard).
-3. Insert one `players` row per player, with `seat_order` = list index and `character_name` if provided.
-4. Insert `game_card_overrides` rows for any card where `customName` is non-empty, copying from the saved edition or the new-edition form. This snapshot ensures the game is unaffected by future edits to the saved edition.
-5. Store the new `game_id` in `SharedPreferences` as the active game.
-
----
-
-## Navigation
-
-```
-NewGameScreen --[onStartGame success]--> GuessLogScreen(gameId)
-NewGameScreen --[back]--> GameListScreen
-```
-
-Use the Navigation Compose `NavController`:
-```kotlin
-navController.navigate("guess_log/$gameId") {
-    popUpTo("new_game") { inclusive = true }
-}
+```text
+NewGameScreen --[Start Game]--> VariationSelectionScreen
+VariationSelectionScreen --[select roster]--> InitialHandScreen(gameId)
+VariationSelectionScreen --[+ Add Clue Variation]--> VariationEditorScreen
+VariationEditorScreen --[Save Variation]--> VariationSelectionScreen
+Home or GameBoard --[Side menu: Manage Versions]--> VersionManagerScreen
+VersionManagerScreen --[Create / Edit]--> VariationEditorScreen
+VersionManagerScreen --[Delete + confirm]--> VersionManagerScreen (updated list)
+VersionManagerScreen --[Back]--> Previous screen (Home or GameBoard)
+InitialHandScreen --[Save Hand / Skip]--> GameBoardScreen(gameId)
 ```
 
----
+Initial-hand checkboxes load from the game's `game_cards` snapshot and use those card IDs for persistence and inference. See [Initial Hand Entry](initial-hand.md).
 
 ## Edit History
 
 - 2026-09-29 8:25 PM — Initial draft created.
-- 2026-09-29 8:35 PM — Added saved edition picker, `NewEditionForm`, `SavedEditionSummary` state, and save-for-later persistence flow.
+- 2026-09-29 8:35 PM — Added saved variation selection and custom card-name persistence design.
+- 2026-12-02 2:33 PM — Moved card variation selection to after game creation and linked the flow to initial-hand entry.
+- 2026-12-02 2:44 PM — Renamed the character card group to Suspects.
+- 2026-12-02 4:11 PM — Added home-screen entry, reusable card rosters, blank game-only roster, and variation editor validation.
+- 2026-12-02 4:15 PM — Specified the blank roster editor and its game-only Continue action.
+- 2026-12-02 4:18 PM — Added saved-edition management from both side menus and defined edit/delete effects on current games.
+- 2026-12-02 4:20 PM — Clarified that the edition manager returns to its originating screen.
+- 2026-12-06 2:28 PM — Updated the side-menu label to Manage Versions.
+- 2026-12-06 — Specified duplicate card-name validation within each category.

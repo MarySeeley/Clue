@@ -2,250 +2,153 @@
 
 ## Overview
 
-This document covers the "Log a Turn" bottom sheet — the primary data-entry surface during a game. It records who guessed what, which players were asked, and what each player showed (or didn't). On submission it writes a `guesses` row and one `asks` row per player who was asked to Room, then triggers the inference fixpoint loop.
+The Log Turn sheet records a player's turn action. The user selects one of four actions: **Move**, **Move & Guess**, **Guess**, or **Make an Accusation**. A guess or accusation includes a suspect, weapon, and room card. Suggestions also record the response sequence; accusations instead record whether the complete three-card accusation was correct.
 
-Accessed via the **"+ Log Turn"** FAB on the Game Board screen.
+An incorrect accusation eliminates that player from future turns. A correct accusation ends the game and records that player as the winner. The app records the result the user reports from the physical game; it does not determine correctness by checking individual card names.
 
----
+Accessed via the **+ Log Turn** action on the Game Board.
 
-## Sheet Flow
+## Turn Flow
 
 ```mermaid
 flowchart TD
-    A([Game Board — FAB tapped]) --> B[LogTurnSheet opens]
-    B --> C{Select guesser\nauto-filled from\nturn order}
-    C --> D{Did they\nmake a guess?}
-
-    D -- No guess\ntoggle checked --> E[Log Turn\nno card data]
-    E --> Z([Sheet closes\nGame Board refreshes])
-
-    D -- Made a guess --> F[Select Suspect]
-    F --> G[Select Weapon]
-    G --> H[Select Room]
-    H --> I[Ask sequence appears\nfirst player auto-filled]
-
-    I --> J{Player response}
-    J -- Did not show --> K[Next player\nauto-added]
-    K --> J
-
-    J -- Showed a card --> L{Local player\nis guesser?}
-    L -- Yes --> M[Select which\ncard was shown]
-    L -- No --> N[Record shown unknown\ncard not visible to you]
-    M --> O[No more asks\nadded]
-    N --> O
-
-    O --> P[Log Turn\nguess + ask rows]
-    P --> Z
+    A([Log Turn]) --> B[Select eligible player]
+    B --> C{Choose action}
+    C -- Move --> D[Record move with no cards]
+    C -- Move & Guess --> E[Select suggestion cards]
+    C -- Guess --> E
+    E --> F[Record who was asked and responses]
+    F --> L{Make an accusation\nright after?}
+    L -- No --> K[Save turn]
+    L -- Yes --> G
+    C -- Make an Accusation --> G[Select suspect, weapon, and room]
+    G --> H{Record accusation result}
+    H -- Correct --> I[End game and record winner]
+    H -- Incorrect --> J[Eliminate accuser from future turns]
+    D --> K
+    I --> K
+    J --> K
 ```
 
----
+## Turn Action Behavior
+
+| Action | Cards required | Ask sequence | Result |
+|---|---|---|---|
+| Move | None | None | Records a turn with no guess. |
+| Move & Guess | Suggestion: suspect, weapon, room | Required | Records a regular suggestion and responses; the player may make an accusation immediately afterward in the same turn. |
+| Guess | Suggestion: suspect, weapon, room | Required | Records a regular suggestion and responses without recording a move; the player may make an accusation immediately afterward in the same turn. |
+| Make an Accusation | Suspect, weapon, room | None | Requires a Correct or Incorrect result for the full combination. |
+
+Move & Guess and Guess use the same response flow; keeping them as separate actions preserves what happened during the turn. After completing a suggestion's response sequence, offer an optional **Make an Accusation now** action before ending the turn. The accusation has its own three card selections and result, even if one or more cards match the suggestion. The current design does not record the destination square for a move.
 
 ## State Model
 
 ```kotlin
-data class CardSummary(
-    val id: String,
-    val displayName: String    // uses game_card_override name if set
-)
-
-data class CardLists(
-    val suspects: List<CardSummary>,
-    val weapons: List<CardSummary>,
-    val rooms: List<CardSummary>
-)
-
-sealed class AskResponse {
-    // Player was asked and could not show any of the three cards
-    object DidNotShow : AskResponse()
-    // Player showed a card to the guesser; card is known only if local player was the guesser
-    data class ShowedCard(val card: CardSummary?) : AskResponse()
+enum class TurnAction {
+    MOVE,
+    MOVE_AND_GUESS,
+    GUESS,
+    ACCUSATION
 }
 
-data class AskEntry(
-    val player: PlayerSummary,
-    val response: AskResponse?   // null = not yet filled in by user
+enum class AccusationResult { CORRECT, INCORRECT }
+
+data class CardTriple(
+    val suspect: CardSummary,
+    val weapon: CardSummary,
+    val room: CardSummary
 )
 
 data class LogTurnUiState(
     val turnNumber: Int,
-    val players: List<PlayerSummary>,        // all players in seat order
-    val cards: CardLists,
-    val guesser: PlayerSummary?,             // pre-filled from turn-order detection
-    val madeGuess: Boolean = true,
-    val selectedSuspect: CardSummary? = null,
-    val selectedWeapon: CardSummary? = null,
-    val selectedRoom: CardSummary? = null,
+    val eligiblePlayers: List<PlayerSummary>,
+    val guesser: PlayerSummary?,
+    val action: TurnAction = TurnAction.MOVE,
+    val selectedSuggestion: CardTriple? = null,
     val askEntries: List<AskEntry> = emptyList(),
-    // false once any entry has ShowedCard — asking stops after first reveal
-    val canAddMoreAsks: Boolean = true,
-    val localPlayerIsGuesser: Boolean = false,
+    val makeAccusationAfterSuggestion: Boolean = false,
+    val selectedAccusation: CardTriple? = null,
+    val accusationResult: AccusationResult? = null,
     val validationError: String? = null
 )
 ```
 
----
+Only suggestion actions (`MOVE_AND_GUESS` and `GUESS`) use `askEntries`. A follow-up accusation has a separate `selectedAccusation` and result. An accusation has no ask sequence: the user records its overall result after the physical game confirms it.
 
-## Turn Order Auto-Detection
-
-When the sheet opens, the ViewModel determines the next guesser:
-
-1. Query the `guesses` table for this game, ordered by `turn_number DESC`, take 1.
-2. Find that guesser's `seat_order` in the `players` table.
-3. Next guesser = player with `seat_order = (lastSeatOrder + 1) % playerCount`.
-4. Pre-fill `guesser` with that player. The user can override via the dropdown.
-
-If no guesses have been logged yet (first turn), default to `seat_order = 0`.
-
----
-
-## Ask Sequence Rules
-
-- Players are asked in **seat order** starting with the player immediately after the guesser (wrapping around).
-- The guesser themselves is never in the ask sequence.
-- **Asking stops** as soon as one player shows a card — `canAddMoreAsks` becomes false and the "+ Add player asked" button is hidden.
-- If no player shows a card, all other players will each have a `DidNotShow` entry.
-- The first `AskEntry` is auto-populated with the expected next player in seat order when the guess cards are all selected. Subsequent entries auto-fill the next expected player when the previous entry is set to `DidNotShow`.
-
----
-
-## ViewModel
+The ViewModel should keep the suggestion and accusation card triples separate and submit them as ordered actions in one turn when the user adds an accusation after a suggestion.
 
 ```kotlin
 class LogTurnViewModel(
     private val gameId: String,
-    private val gameRepository: GameRepository,
-    private val inferenceEngine: InferenceEngine
+    private val gameRepository: GameRepository
 ) : ViewModel() {
-
     val uiState: StateFlow<LogTurnUiState>
 
     fun onGuesserSelected(player: PlayerSummary) { ... }
-    fun onMadeGuessToggle(madeGuess: Boolean) { ... }
-    fun onSuspectSelected(card: CardSummary) { ... }
-    fun onWeaponSelected(card: CardSummary) { ... }
-    fun onRoomSelected(card: CardSummary) { ... }
-
-    // Updates the response for an existing ask entry
+    fun onActionSelected(action: TurnAction) { ... }
+    fun onSuggestionSelected(cards: CardTriple) { ... }
     fun onAskResponseSet(index: Int, response: AskResponse) { ... }
-
-    // Adds the next expected player as a blank AskEntry
-    fun onAddAskEntry() { ... }
-
-    // Validates, writes guesses + asks rows to Room, triggers inference refresh
+    fun onFollowUpAccusationToggled(enabled: Boolean) { ... }
+    fun onAccusationSelected(cards: CardTriple) { ... }
+    fun onAccusationResultSelected(result: AccusationResult) { ... }
     fun onSubmit(onSuccess: () -> Unit) { ... }
 }
 ```
 
----
+## Turn Order and Player Eligibility
 
-## Compose Components
+Preselect the next eligible player after the last recorded turn, following seat order and skipping anyone with a previous incorrect accusation. If the first turn has no history, preselect the first eligible player. The user may correct the selected player when recording history, but an eliminated player cannot be selected for a new turn.
 
-### `LogTurnSheet`
+After an incorrect accusation, the accuser remains visible in player and history screens but is excluded from future turn selection. After a correct accusation, end the game and disable creation of new turns. Editing history remains available to correct a mistaken entry; rebuilding history must recalculate eligibility and game completion.
 
-Root `ModalBottomSheet`. Contains a scrollable `Column` with all sections and a sticky "Log Turn" button at the bottom.
+## Suggestion Response Sequence
 
-### `GuesserSection`
+For **Move & Guess** and **Guess**, players are asked in seat order starting immediately after the guesser and wrapping around. The guesser is not included. Asking stops after the first player shows a card. For each player, record **No** or **Showed**. When the local player is the guesser, select the shown card from the three suggested cards if known; when another player is the guesser, record the shown card as unknown. If nobody shows a card, record each player asked as unable to show.
 
-```
-Whose turn is it?
-[ Alice           ▾ ]    ← DropdownMenu of all players
-```
+After a turn is saved or edited, compare explicitly identified shown cards across turns. If the same card is attributed to different holders, prompt the user to choose which holder claim to keep and which conflicting turns to edit or discard. Discarding a turn removes its recorded actions and notes; rebuild inference after each resolution.
 
-Dropdown listing all players. Pre-filled by turn-order detection. Changing it resets `askEntries` (seat order changes relative to the new guesser).
+## Screen Controls
 
-### `NoGuessToggle`
+The sheet contains:
 
-```
-[ ] No guess this turn  (player didn't reach a room)
-```
+- A player selector populated only with eligible players.
+- An action selector with **Move**, **Move & Guess**, **Guess**, and **Make an Accusation**.
+- For Move & Guess and Guess, show three suggestion-card selectors populated with the selected game's Suspect, Weapon, and Location cards and their variation-specific display names.
+- For Move & Guess and Guess, an ask-sequence section with **No** and **Showed** response controls. When the local player is taking the turn, **Showed** reveals one **Card shown** picker populated with the suspect, weapon, and location already entered for that suggestion, plus an unknown option. For another player's turn, **Showed** records an unknown card without showing the picker.
+- After a Move & Guess or Guess response sequence, offer **Make an Accusation now**. If chosen, show a second set of three card selectors and a required **Correct** or **Incorrect** result selection.
+- For a standalone Make an Accusation action, show its own three card selectors and required result selection directly.
+- Explain that an Incorrect result applies to the complete combination and does not say which individual card or cards differ.
+- A **Log Turn** button. For an accusation, use a confirmation step that repeats the three selected cards and the chosen result before saving.
 
-A `Checkbox` row. When checked, the Suspect / Weapon / Room dropdowns and ask sequence section collapse and disappear. The turn is still logged as a `guesses` row with null card IDs.
+## Validation
 
-### `GuessCardsSection`
-
-Three `ExposedDropdownMenuBox` components stacked vertically:
-
-```
-Suspect:  [ Miss Scarlett     ▾ ]
-Weapon:   [ Candlestick       ▾ ]
-Room:     [ Library           ▾ ]
-```
-
-Each dropdown lists only the cards of its type using `displayName` (respects custom edition names). All three must be selected before the ask sequence section appears.
-
-### `AskSequenceSection`
-
-Appears once all three guess cards are selected. Header label: "Who was asked?"
-
-Contains a `Column` of `AskEntryRow` items plus an **"+ Add player asked"** `TextButton` at the bottom. The add button is hidden once `canAddMoreAsks = false`.
-
-### `AskEntryRow`
-
-One row per player who was asked. Layout:
-
-```
-Bob:  [ Did not show  ▾ ]
-```
-
-or, if "Showed a card" is selected and the local player IS the guesser:
-
-```
-Bob:  [ Showed a card ▾ ]   Which card?  [ Candlestick ▾ ]
-```
-
-or, if "Showed a card" is selected and the local player is NOT the guesser:
-
-```
-Bob:  [ Showed a card ▾ ]   (card unknown to you)
-```
-
-The player label is read-only (auto-filled in seat order). The response dropdown has two options:
-- **Did not show** — maps to `AskResponse.DidNotShow`
-- **Showed a card** — maps to `AskResponse.ShowedCard`
-
-If "Showed a card" and `localPlayerIsGuesser = true`, a second dropdown appears listing the three guessed cards for the user to select which one was shown.
-
-When an entry is set to "Showed a card", `canAddMoreAsks` becomes false and no further entries can be added.
-
----
-
-## Validation Rules
-
-| Rule | Error message |
+| Rule | Behavior |
 |---|---|
-| No guesser selected | "Select whose turn it is." |
-| Made a guess but not all three cards selected | "Select a suspect, weapon and room." |
-| Made a guess but ask sequence is empty | "Add at least one ask entry (or mark as no-show)." |
-| Ask entries are out of seat order | "Players must be asked in seat order." |
-| Same player appears twice in ask sequence | "Each player can only appear once." |
+| No eligible player selected | Require a player. |
+| Guess or accusation missing any card | Require a suspect, weapon, and room. |
+| Suggestion has no ask response | Require at least one response entry or an explicit no-show for all other players. |
+| Ask sequence is out of seat order or repeats a player | Reject and explain the correct order. |
+| Accusation has no result | Require Correct or Incorrect. |
+| Selected player was eliminated by an earlier incorrect accusation | Reject the turn and prompt the user to choose an eligible player. |
+| Game already has a correct accusation | Reject new turns because the game is complete. |
 
-Errors appear as a `Snackbar` or inline label above the Log Turn button.
+## Persistence and Outcomes
 
----
+Store every action as a `guesses` row with its `action_type`. For Move, leave the three card IDs null and insert no `asks` rows. For Move & Guess and Guess, store the three card IDs and corresponding `asks` rows.
 
-## Persistence on Submit
+For an accusation, store the three accused card IDs in a separate action row with `action_type = 'accusation'` and `accusation_result` as `correct` or `incorrect`. Do not create `asks` rows for the accusation. If it follows a suggestion, its action row shares the same `turn_number` and has the next `action_index`; the suggestion row retains its own card IDs and `asks` rows. A standalone accusation is the only action row in its turn.
 
-`onSubmit` runs a single Room transaction:
+- **Correct:** mark the game complete in derived game state and the accuser as the winner. No more turns can be added.
+- **Incorrect:** show the accusation as incorrect in history and exclude that player from future turns.
+- The three cards are evaluated as one combination. An incorrect result means that exact combination did not win; one or two individual cards could still match the solution. Do not mark all three cards incorrect or eliminate them individually from inference based only on this result.
 
-1. Insert a `guesses` row: `(gameId, turnNumber, guesserId, suspectId, weaponId, roomId, createdAt)`. If `madeGuess = false`, card IDs are null.
-2. For each `AskEntry` (in order), insert an `asks` row:
-   - `response = "none"` for `DidNotShow`
-   - `response = "shown"` + `shownCardId` for `ShowedCard` when card is known
-   - `response = "shown_unknown"` for `ShowedCard` when card is unknown
-3. Call `InferenceEngine.applyNewEvents()` to update the in-memory candidate matrix.
-4. Call `GameBoardViewModel.refreshInference()` so the grid updates immediately.
+The game is played with a physical deck, so the app records the user-reported accusation result. It does not need to store the hidden solution to process the result.
 
----
-
-## Navigation
-
-```
-GameBoardScreen --[FAB tap]----------> LogTurnSheet (bottom sheet, overlaid)
-LogTurnSheet    --[Log Turn / cancel]-> GameBoardScreen (sheet dismisses, grid refreshes)
-```
-
----
+On submit, write all action rows for the turn and any suggestion ask rows in one Room transaction. Then refresh the event-derived inference and game state. Only ordinary suggestion responses update hand inference; accusation results update turn eligibility and game completion, not individual card ownership.
 
 ## Edit History
 
 - 2026-09-30 11:30 AM — Initial draft created.
+- 2026-12-02 2:58 PM — Added four turn actions, accusation results, elimination, and game-ending behavior.
+- 2026-12-02 3:11 PM — Allowed a suggestion and its immediate accusation to be recorded as separate actions within one turn.
+- 2026-12-02 3:12 PM — Added separate suggestion and accusation card state to the turn-entry ViewModel design.
