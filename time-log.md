@@ -22,4 +22,6 @@
 | 12/10/2026 | Tested the app, found bugs, and implemented UI fixes for cell reset behavior and note indicators; player profile card sections and evidence links; turn action capitalization and shown-card choices; clearer local-player information; guessed-card labels; and a consistent green color scheme | 2 |
 | 12/10/2026 | Refined green UI styling across the bottom tabs, player and history cards, individual player and solution pages, menu drawer, grid popups, and dialogs; replaced the purple box-style option with pale sage while preserving saved selections | 1 |
 | 12/10/2026 | Planned the in-app tutorial and reusable Help guide, discussed audience and teaching approach, and wrote the tutorial/Help specification with sample copy, inference guardrails, and acceptance criteria | 0.5 |
-| **Total** | | **27.12** |
+| 12/10/2026 | Refined and prepared the tutorial, then conducted a talk-aloud study with a potential user and gathered feedback | 2 |
+| 12/11/2026 | Finished and submitted the project | 1 |
+| **Total** | | **30.12** |
